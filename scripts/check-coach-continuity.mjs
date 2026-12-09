@@ -79,3 +79,10 @@ assert.equal(progress.run("bestProgressSet(exerciseDays(progressHistory()).get('
 assert.equal(progress.run("bestProgressSet([{w:null,r:9},{w:0,r:10}],'reps','body')"),null);
 assert.match(progress.run("savedProgressFeedback(sessions[0])"),/多举了 5 kg/);
 console.log('PASS: 按日合并、归档、次数门槛、固定重量及实际训练反馈');
+
+progress.run('renderDataChart()');
+assert.doesNotMatch(progress.elements.get('dataChart').innerHTML,/看次数|data-mode/);
+assert.match(progress.elements.get('dataChart').innerHTML,/每日最高重量/);
+progress.run("sessions=[{date:'2026-12-09',exercises:[{name:'俯卧撑',sets:[{w:0,r:12,loadType:'bodyweight'}]}]}];selectPerformanceExercise('俯卧撑')");
+assert.match(progress.elements.get('dataChart').innerHTML,/暂无负重记录/);
+assert.doesNotMatch(progress.elements.get('dataChart').innerHTML,/<svg/);

@@ -56,11 +56,11 @@ function bestProgressSet(sets,mode,filter) {
   return eligible.reduce((best,s)=>!best || s[field]>best[field] ? s : best,null);
 }
 
-function progressPlot(rows, mode, chosen) {
+function progressPlot(rows, chosen) {
   const points = rows.filter(row=>row.best);
   if (!points.length) return '<p>这个条件下还没有可比较的组。</p>';
-  const field=mode==='weight'?'w':'r', unit=mode==='weight'?'kg':'次';
-  const values=points.map(p=>p.best[field]), min=Math.min(...values), max=Math.max(...values);
+  const unit='kg';
+  const values=points.map(p=>p.best.w), min=Math.min(...values), max=Math.max(...values);
   const start=Date.parse(rows[0].date), span=Date.parse(rows[rows.length-1].date)-start;
   const x=date=>span ? 40+240*(Date.parse(date)-start)/span : 160;
   const y=v=>max===min?52:82-58*(v-min)/(max-min);
@@ -68,7 +68,7 @@ function progressPlot(rows, mode, chosen) {
   const marks=[];
   rows.forEach((row,i)=>{
     if (!row.best) {connected=false;return;}
-    const px=x(row.date), py=y(row.best[field]);
+    const px=x(row.date), py=y(row.best.w);
     path+=(connected?' L':' M')+px+' '+py;
     connected=true;
     marks.push(`<circle data-point="${i}" cx="${px}" cy="${py}" r="11" fill="transparent"/><circle data-point="${i}" cx="${px}" cy="${py}" r="${row===chosen?5:3}"/>`);
@@ -93,7 +93,7 @@ function renderDataChart() {
   renderProgress(groups);
 }
 
-function renderProgress(groups=exerciseDays(progressHistory()),mode='weight',filter='',date='') {
+function renderProgress(groups=exerciseDays(progressHistory()),filter='',date='') {
   const el=document.getElementById('dataChart');
   const items=[...groups.entries()].map(([key,g])=>({key,...g,dates:[...g.days.keys()].sort()}))
     .sort((a,b)=>b.dates.at(-1).localeCompare(a.dates.at(-1)));
@@ -102,40 +102,30 @@ function renderProgress(groups=exerciseDays(progressHistory()),mode='weight',fil
   selectedPerformanceExercise=item.key;
   const recent=[...new Set([item.key,...LS.get('progress_recent',[]),...items.map(g=>g.key)])].filter(k=>groups.has(k)).slice(0,3);
   const all=item.dates.flatMap(d=>item.days.get(d));
-  const weighted=all.filter(s=>s.w>0), loads=[...new Set(weighted.map(s=>String(s.w)))].sort((a,b)=>a-b);
-  if (all.some(s=>s.loadType==='bodyweight')) loads.push('body');
-  if (!weighted.length) mode='reps';
-  const thresholds=[...new Set(weighted.map(s=>String(s.r)))].sort((a,b)=>a-b);
-  const options=mode==='weight'?thresholds:loads;
-  if (!options.includes(filter)) {
-    if (mode==='weight') filter=options.includes('8')?'8':String(weighted.at(-1)?.r);
-    else {
-      const frequency=k=>item.dates.filter(d=>bestProgressSet(item.days.get(d),'reps',k)).length;
-      filter=[...options].sort((a,b)=>frequency(b)-frequency(a))[0];
-    }
-  }
-  const rows=item.dates.map(date=>({date,sets:item.days.get(date),best:bestProgressSet(item.days.get(date),mode,filter)}));
+  const weighted=all.filter(set=>set.w>0);
+  const thresholds=[...new Set(weighted.map(set=>String(set.r)))].sort((a,b)=>a-b);
+  if (!thresholds.includes(filter)) filter=thresholds.includes('8')?'8':String(weighted.at(-1)?.r);
+  const rows=item.dates.map(date=>({date,sets:item.days.get(date),best:bestProgressSet(item.days.get(date),'weight',filter)}));
   const points=rows.filter(r=>r.best), chosen=points.find(r=>r.date===date)||points.at(-1);
   const peak=sets=>sets.reduce((a,b)=>Number(b.w)>Number(a.w)?b:a);
   const show=s=>formatSetLoad(s)+' × '+escapeHtml(s.r)+' 次';
   const choose=key=>`<button class="mini-btn" data-ex="${escapeHtml(key)}" aria-pressed="${key===item.key}">${escapeHtml(groups.get(key).name)}</button>`;
   el.innerHTML=`<div class="progress-controls">${recent.map(choose).join('')}</div>
     <details><summary>全部动作（${items.length}）</summary><input class="setup-input" aria-label="搜索动作" placeholder="搜索动作"><div class="progress-controls" data-results>${items.map(g=>choose(g.key)).join('')}</div></details>
-    <h3>${escapeHtml(item.name)}</h3><div class="progress-controls">${weighted.length?`<button class="mini-btn" data-mode="weight" aria-pressed="${mode==='weight'}">看重量</button>`:''}<button class="mini-btn" data-mode="reps" aria-pressed="${mode==='reps'}">看次数</button>
-    ${options.length?`<select aria-label="比较条件" data-filter>${options.map(k=>`<option value="${k}" ${k===filter?'selected':''}>${mode==='weight'?'至少 '+k+' 次':k==='body'?'徒手':k+' kg'}</option>`).join('')}</select>`:''}</div>
-    <p class="data-caption">${mode==='weight'?'达到次数门槛的最重一组':'同重量单组最多次数'}</p>${progressPlot(rows,mode,chosen)}
+    <h3>${escapeHtml(item.name)}</h3>
+    ${thresholds.length?`<div class="progress-controls"><label>次数门槛 <select aria-label="次数门槛" data-filter>${thresholds.map(k=>`<option value="${k}" ${k===filter?'selected':''}>至少 ${k} 次</option>`).join('')}</select></label></div>
+    <p class="data-caption">每日最高重量（kg）</p>${progressPlot(rows,chosen)}`:'<p class="data-caption">暂无负重记录，可展开最近记录查看实做组。</p>'}
     ${chosen?`<label>查看原始组 <select data-date>${points.map(r=>`<option ${r===chosen?'selected':''}>${r.date}</option>`).join('')}</select></label><p>${chosen.sets.map(show).join('；')}</p>`:''}
     <details><summary>最近记录</summary>最近 ${show(peak(rows.at(-1).sets))} · ${rows.length>1?'上次 '+show(peak(rows.at(-2).sets)):'再记录一次可比较'}</details>`;
   el.onclick=e=>{
-    const b=e.target.closest('[data-ex],[data-mode],[data-point]');
+    const b=e.target.closest('[data-ex],[data-point]');
     if (!b) return;
     if (b.dataset.ex!==undefined) selectPerformanceExercise(b.dataset.ex);
-    else if (b.dataset.mode) renderProgress(groups,b.dataset.mode);
-    else renderProgress(groups,mode,filter,rows[b.dataset.point].date);
+    else renderProgress(groups,filter,rows[b.dataset.point].date);
   };
   el.onchange=e=>{
-    if (e.target.hasAttribute('data-filter')) renderProgress(groups,mode,e.target.value);
-    if (e.target.hasAttribute('data-date')) renderProgress(groups,mode,filter,e.target.value);
+    if (e.target.hasAttribute('data-filter')) renderProgress(groups,e.target.value);
+    if (e.target.hasAttribute('data-date')) renderProgress(groups,filter,e.target.value);
   };
   el.oninput=e=>{
     if (e.target.tagName==='INPUT') el.querySelectorAll('[data-results] button').forEach(b=>b.hidden=!b.textContent.toLowerCase().includes(e.target.value.trim().toLowerCase()));
