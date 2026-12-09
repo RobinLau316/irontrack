@@ -1,27 +1,171 @@
-// ============ 数据页 ============
-let selectedPerformanceExercise='';
-function formatSetLoad(set) { return set?.loadType==='bodyweight'?'徒手':`${escapeHtml(set?.w ?? 0)} kg`; }
-function selectPerformanceExercise(value) { selectedPerformanceExercise=value;renderDataChart(); }
-function renderDataChart() {
-  if(!currentUser)return;
-  const container=document.getElementById('dataChart');renderSessionHistory();updateWeekStats();
-  const archived=LS.get('sessions_archive',[]),all=[...(sessions||[]),...(Array.isArray(archived)?archived:[])],groups=new Map();
-  for(const session of all){
-    const current=new Map();
-    for(const ex of (session.exercises||[])){
-      if(!(ex.sets||[]).length)continue;
-      const canonical=canonicalExerciseName(ex.name),key=exerciseNameKey(canonical),best=ex.sets.reduce((a,b)=>Number(b.w)>Number(a.w)?b:a),prior=current.get(key);
-      if(!prior||Number(best.w)>Number(prior.set.w))current.set(key,{name:canonical,set:best});
-    }
-    for(const [key,item] of current){const group=groups.get(key)||{name:item.name,rows:[]};group.rows.push({date:session.date,set:item.set});groups.set(key,group);}
-  }
-  const items=[...groups.entries()];
-  if(!items.length){container.innerHTML='<div class="data-empty">完成训练后，可查看动作记录。</div>';return;}
-  if(!groups.has(selectedPerformanceExercise))selectedPerformanceExercise=(items.find(([,group])=>group.rows.length>=2)||items[0])[0];
-  const group=groups.get(selectedPerformanceExercise),latest=group.rows[0],previous=group.rows[1];
-  container.innerHTML=`<label class="setup-label" for="performance-exercise">选择动作</label><select id="performance-exercise" class="setup-input" onchange="selectPerformanceExercise(this.value)">${items.map(([key,item])=>`<option value="${escapeHtml(key)}" ${key===selectedPerformanceExercise?'selected':''}>${escapeHtml(item.name)}</option>`).join('')}</select><div class="data-caption mt-3">每次最高重量对应的一组</div><div class="performance-row"><div><strong>最近 · ${escapeHtml(latest.date)}</strong><div class="performance-date">${previous?'上次 · '+escapeHtml(previous.date):'再记录一次可比较'}</div></div><div class="performance-values"><strong>${formatSetLoad(latest.set)} × ${escapeHtml(latest.set.r)} 次</strong>${previous?`<span>上次 ${formatSetLoad(previous.set)} × ${escapeHtml(previous.set.r)} 次</span>`:''}</div></div>`;
+let selectedPerformanceExercise = '';
+const dayMillis = 86400000;
+
+function formatSetLoad(set) {
+  if (set?.loadType === 'bodyweight') return '徒手';
+  return set?.w == null ? '重量未记录' : escapeHtml(set.w) + ' kg';
 }
 
+function progressHistory() {
+  const archived = LS.get('sessions_archive', []);
+  return [...(sessions || []), ...(Array.isArray(archived) ? archived : [])];
+}
+
+function exerciseDays(history) {
+  const groups = new Map();
+  for (const session of history) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(session.date) || !Number.isFinite(Date.parse(session.date))) continue;
+    for (const ex of session.exercises || []) {
+      const sets = (ex.sets || []).filter(set => set.r > 0);
+      if (!sets.length) continue;
+      const name = canonicalExerciseName(ex.name), key = exerciseNameKey(name);
+      if (!groups.has(key)) groups.set(key, {name, days:new Map()});
+      const days = groups.get(key).days;
+      if (!days.has(session.date)) days.set(session.date, []);
+      days.get(session.date).push(...sets);
+    }
+  }
+  return groups;
+}
+
+function weeklyProgress(groups) {
+  const dates = new Set();
+  for (const group of groups.values()) for (const date of group.days.keys()) dates.add(date);
+  const start = Date.parse(getWeekStart()) - 49 * dayMillis;
+  const weeks = Array.from({length:8}, () => []);
+  for (const date of [...dates].sort()) {
+    const index = Math.floor((Date.parse(date) - start) / (7 * dayMillis));
+    if (weeks[index] && date <= getTodayStr()) weeks[index].push(date);
+  }
+  const bars = weeks.map((days,i) => {
+    const label = new Date(start + i*7*dayMillis).toISOString().slice(5,10).replace('-','/');
+    return `<button type="button" data-week="${i}" aria-label="${label} 起，${days.length} 天"><span>${days.length}</span><i style="height:${days.length*9}px"></i><small>${i===7?'本周':label}</small></button>`;
+  }).join('');
+  const el = document.getElementById('progressWeeks');
+  el.innerHTML = `<strong>近 8 周，有 ${weeks.filter(days=>days.length).length} 周练过</strong><div class="training-weeks">${bars}</div><div class="data-caption" aria-live="polite">每周训练天数 · 本周进行中</div>`;
+  el.onclick = e => {
+    const b=e.target.closest('[data-week]');
+    if (b) el.lastElementChild.textContent = weeks[b.dataset.week].join('、') || '这周没有训练记录';
+  };
+}
+
+function bestProgressSet(sets,mode,filter) {
+  const eligible = sets.filter(s => mode==='weight' ? s.w>0 && s.r>=Number(filter) :
+    filter==='body' ? s.loadType==='bodyweight' : Number(filter)>0 && s.w===Number(filter));
+  const field = mode==='weight'?'w':'r';
+  return eligible.reduce((best,s)=>!best || s[field]>best[field] ? s : best,null);
+}
+
+function progressPlot(rows, mode, chosen) {
+  const points = rows.filter(row=>row.best);
+  if (!points.length) return '<p>这个条件下还没有可比较的组。</p>';
+  const field=mode==='weight'?'w':'r', unit=mode==='weight'?'kg':'次';
+  const values=points.map(p=>p.best[field]), min=Math.min(...values), max=Math.max(...values);
+  const start=Date.parse(rows[0].date), span=Date.parse(rows[rows.length-1].date)-start;
+  const x=date=>span ? 40+240*(Date.parse(date)-start)/span : 160;
+  const y=v=>max===min?52:82-58*(v-min)/(max-min);
+  let path='',connected=false;
+  const marks=[];
+  rows.forEach((row,i)=>{
+    if (!row.best) {connected=false;return;}
+    const px=x(row.date), py=y(row.best[field]);
+    path+=(connected?' L':' M')+px+' '+py;
+    connected=true;
+    marks.push(`<circle data-point="${i}" cx="${px}" cy="${py}" r="11" fill="transparent"/><circle data-point="${i}" cx="${px}" cy="${py}" r="${row===chosen?5:3}"/>`);
+  });
+  return `<svg class="trend-line" viewBox="0 0 310 110" role="img" aria-label="按日期排列的${unit}曲线"><text x="1" y="18">${max}${unit}</text>${min!==max?`<text x="1" y="87">${min}</text>`:''}<path d="${path}"/>${marks.join('')}<text x="38" y="106">${rows[0].date.slice(5)}</text>${span?`<text x="284" y="106" text-anchor="end">${rows[rows.length-1].date.slice(5)}</text>`:''}</svg>`;
+}
+
+function selectPerformanceExercise(value) {
+  const recent=LS.get('progress_recent',[]);
+  LS.set('progress_recent',[value,...recent.filter(k=>k!==value)].slice(0,3));
+  selectedPerformanceExercise=value;
+  renderProgress();
+}
+
+function renderDataChart() {
+  if (!currentUser) return;
+  renderSessionHistory();
+  updateWeekStats();
+  const groups=exerciseDays(progressHistory());
+  weeklyProgress(groups);
+  selectedPerformanceExercise=LS.get('progress_recent',[])[0] || '';
+  renderProgress(groups);
+}
+
+function renderProgress(groups=exerciseDays(progressHistory()),mode='weight',filter='',date='') {
+  const el=document.getElementById('dataChart');
+  const items=[...groups.entries()].map(([key,g])=>({key,...g,dates:[...g.days.keys()].sort()}))
+    .sort((a,b)=>b.dates.at(-1).localeCompare(a.dates.at(-1)));
+  if (!items.length) {el.innerHTML='<p>完成训练或导入旧记录后，这里会显示动作表现。</p>';return;}
+  const item=items.find(g=>g.key===selectedPerformanceExercise) || items.find(g=>g.dates.length>1) || items[0];
+  selectedPerformanceExercise=item.key;
+  const recent=[...new Set([item.key,...LS.get('progress_recent',[]),...items.map(g=>g.key)])].filter(k=>groups.has(k)).slice(0,3);
+  const all=item.dates.flatMap(d=>item.days.get(d));
+  const weighted=all.filter(s=>s.w>0), loads=[...new Set(weighted.map(s=>String(s.w)))].sort((a,b)=>a-b);
+  if (all.some(s=>s.loadType==='bodyweight')) loads.push('body');
+  if (!weighted.length) mode='reps';
+  const thresholds=[...new Set(weighted.map(s=>String(s.r)))].sort((a,b)=>a-b);
+  const options=mode==='weight'?thresholds:loads;
+  if (!options.includes(filter)) {
+    if (mode==='weight') filter=options.includes('8')?'8':String(weighted.at(-1)?.r);
+    else {
+      const frequency=k=>item.dates.filter(d=>bestProgressSet(item.days.get(d),'reps',k)).length;
+      filter=[...options].sort((a,b)=>frequency(b)-frequency(a))[0];
+    }
+  }
+  const rows=item.dates.map(date=>({date,sets:item.days.get(date),best:bestProgressSet(item.days.get(date),mode,filter)}));
+  const points=rows.filter(r=>r.best), chosen=points.find(r=>r.date===date)||points.at(-1);
+  const peak=sets=>sets.reduce((a,b)=>Number(b.w)>Number(a.w)?b:a);
+  const show=s=>formatSetLoad(s)+' × '+escapeHtml(s.r)+' 次';
+  const choose=key=>`<button class="mini-btn" data-ex="${escapeHtml(key)}" aria-pressed="${key===item.key}">${escapeHtml(groups.get(key).name)}</button>`;
+  el.innerHTML=`<div class="progress-controls">${recent.map(choose).join('')}</div>
+    <details><summary>全部动作（${items.length}）</summary><input class="setup-input" aria-label="搜索动作" placeholder="搜索动作"><div class="progress-controls" data-results>${items.map(g=>choose(g.key)).join('')}</div></details>
+    <h3>${escapeHtml(item.name)}</h3><div class="progress-controls">${weighted.length?`<button class="mini-btn" data-mode="weight" aria-pressed="${mode==='weight'}">看重量</button>`:''}<button class="mini-btn" data-mode="reps" aria-pressed="${mode==='reps'}">看次数</button>
+    ${options.length?`<select aria-label="比较条件" data-filter>${options.map(k=>`<option value="${k}" ${k===filter?'selected':''}>${mode==='weight'?'至少 '+k+' 次':k==='body'?'徒手':k+' kg'}</option>`).join('')}</select>`:''}</div>
+    <p class="data-caption">${mode==='weight'?'达到次数门槛的最重一组':'同重量单组最多次数'}</p>${progressPlot(rows,mode,chosen)}
+    ${chosen?`<label>查看原始组 <select data-date>${points.map(r=>`<option ${r===chosen?'selected':''}>${r.date}</option>`).join('')}</select></label><p>${chosen.sets.map(show).join('；')}</p>`:''}
+    <details><summary>最近记录</summary>最近 ${show(peak(rows.at(-1).sets))} · ${rows.length>1?'上次 '+show(peak(rows.at(-2).sets)):'再记录一次可比较'}</details>`;
+  el.onclick=e=>{
+    const b=e.target.closest('[data-ex],[data-mode],[data-point]');
+    if (!b) return;
+    if (b.dataset.ex!==undefined) selectPerformanceExercise(b.dataset.ex);
+    else if (b.dataset.mode) renderProgress(groups,b.dataset.mode);
+    else renderProgress(groups,mode,filter,rows[b.dataset.point].date);
+  };
+  el.onchange=e=>{
+    if (e.target.hasAttribute('data-filter')) renderProgress(groups,mode,e.target.value);
+    if (e.target.hasAttribute('data-date')) renderProgress(groups,mode,filter,e.target.value);
+  };
+  el.oninput=e=>{
+    if (e.target.tagName==='INPUT') el.querySelectorAll('[data-results] button').forEach(b=>b.hidden=!b.textContent.toLowerCase().includes(e.target.value.trim().toLowerCase()));
+  };
+}
+
+function savedProgressFeedback(session) {
+  if (!session) return '';
+  const history=exerciseDays(progressHistory().filter(s=>s.date<session.date));
+  let extra='', count=0;
+  for (const ex of session.exercises) {
+    const sets=ex.sets.filter(s=>s.r>0);
+    count+=sets.length;
+    if (ex.targetSets>0 && sets.length>ex.targetSets) extra=ex.name+'原计划 '+ex.targetSets+' 组，今天实做 '+sets.length+' 组。';
+    const days=history.get(exerciseNameKey(canonicalExerciseName(ex.name)))?.days;
+    if (!days) continue;
+    for (const date of [...days.keys()].sort().reverse()) {
+      const prev=days.get(date);
+      for (const s of sets) {
+        const prior=bestProgressSet(prev,'weight',s.r);
+        if (s.w>0 && prior && s.w>prior.w) return ex.name+'同样至少完成 '+s.r+' 次，这次比 '+date+' 多举了 '+(Math.round((s.w-prior.w)*100)/100)+' kg。';
+        const load=s.loadType==='bodyweight'?'body':String(s.w);
+        const last=bestProgressSet(prev,'reps',load);
+        if (last && s.r>last.r) return ex.name+'在'+(load==='body'?'徒手':s.w+' kg')+'下完成 '+s.r+' 次，比 '+date+' 多做了 '+(s.r-last.r)+' 次。';
+      }
+      break;
+    }
+  }
+  return extra || '本次共记录 '+count+' 个实做组。';
+}
 function renderSessionHistory() {
   const el = document.getElementById('sessionHistory');
   if (!el) return;
@@ -36,7 +180,7 @@ function renderSessionHistory() {
       const states={completed:'已完成',partial:'部分完成',skipped:'已跳过',not_started:'未开始'};
       const previous=records.slice(position+1).map(row=>({date:row.session.date,ex:(row.session.exercises||[]).find(item=>sameExerciseName(item.name,ex.name)&&(item.sets||[]).length)})).find(row=>row.ex);
       const previousText=previous?`<div class="reason-note">上次 ${escapeHtml(previous.date)}：${previous.ex.sets.map(st=>formatSetLoad(st)+' × '+escapeHtml(st.r)+'次').join('；')}</div>`:'';
-      const rows=(ex.sets||[]).map((set,si)=>`<div class="history-set">第 ${si+1} 组：${set.loadType==='bodyweight'?'<span class="text-muted text-xs">徒手 · </span>':''}<input aria-label="第${si+1}组重量" type="number" min="0" max="1000" step="0.5" value="${escapeHtml(set.w)}" id="history-w-${position}-${ei}-${si}" readonly> kg × <input aria-label="第${si+1}组次数" type="number" min="1" max="100" step="1" value="${escapeHtml(set.r)}" id="history-r-${position}-${ei}-${si}" readonly> 次</div>`).join('');
+      const rows=(ex.sets||[]).map((set,si)=>`<div class="history-set">第 ${si+1} 组：${set.loadType==='bodyweight'?'<span class="text-muted text-xs">徒手 · </span>':''}<input aria-label="第${si+1}组重量" type="number" min="0" max="1000" step="0.5" placeholder="未记录" value="${escapeHtml(set.w)}" id="history-w-${position}-${ei}-${si}" readonly> kg × <input aria-label="第${si+1}组次数" type="number" min="1" max="100" step="1" value="${escapeHtml(set.r)}" id="history-r-${position}-${ei}-${si}" readonly> 次</div>`).join('');
       return `<div class="history-exercise"><strong>${escapeHtml(ex.name)}</strong> ${Number.isInteger(ex.targetSets)?`<span class="text-muted text-xs">计划 ${ex.targetSets} 组 · 实做 ${(ex.sets||[]).length} 组</span>`: ''} <span class="text-muted text-xs">${escapeHtml(states[ex.status]||((ex.sets||[]).length?'已记录':'未开始'))}</span>${previousText}${rows||'<div class="text-muted text-xs">没有已确认的组</div>'}${ex.feedback?`<div class="reason-note">${escapeHtml(ex.feedback)} ${escapeHtml(ex.feedbackNote||'')}</div>`:''}</div>`;
     }).join('');
     return `<details class="history-card" id="history-card-${position}"><summary><strong>${escapeHtml(session.dayName||session.focusArea||'训练')} · ${status}</strong><span class="text-muted text-xs"> ${escapeHtml(session.date)} · ${totalSets} 组</span></summary><div class="reason-note">${formatTime(session.duration||0)}${session.sessionFeedback?' · 感觉：'+escapeHtml(session.sessionFeedback):''}${session.sessionDiscomfort?' · 补充：'+escapeHtml(session.sessionDiscomfort):''}</div>${session.coachReview?`<div class="reason-note">教练复盘：${escapeHtml(session.coachReview)}</div>`:''}${detail}${totalSets?`<button class="mini-btn mt-2" onclick="editHistory(${position})">✎ 更正</button><button class="mini-btn mt-2 history-save" hidden onclick="saveHistoryCorrection('${source}',${index},${position})">保存更正</button>`:''}</details>`;
@@ -58,8 +202,8 @@ function saveHistoryCorrection(source,index,position) {
   for(let ei=0;ei<session.exercises.length;ei++) for(let si=0;si<session.exercises[ei].sets.length;si++) {
     const w=document.getElementById(`history-w-${position}-${ei}-${si}`)?.value;
     const r=document.getElementById(`history-r-${position}-${ei}-${si}`)?.value;
-    if(w===''||r===''||!Number.isFinite(Number(w))||Number(w)<0||Number(w)>1000||!Number.isInteger(Number(r))||Number(r)<1||Number(r)>100) { alert('请填写有效的重量（0–1000 kg）和次数（1–100）。');return; }
-    const updatedSet={...session.exercises[ei].sets[si],w:Number(w),r:Number(r)};
+    if((w==='' && session.exercises[ei].sets[si].w!=null)||r===''||!Number.isFinite(Number(w))||Number(w)<0||Number(w)>1000||!Number.isInteger(Number(r))||Number(r)<1||Number(r)>100) { alert('请填写有效的重量（0–1000 kg）和次数（1–100）。');return; }
+    const updatedSet={...session.exercises[ei].sets[si],w:w===''?null:Number(w),r:Number(r)};
     if(updatedSet.loadType==='bodyweight'&&updatedSet.w!==0)delete updatedSet.loadType;
     session.exercises[ei].sets[si]=updatedSet;
   }

@@ -266,7 +266,7 @@ function checkedSession(session) {
     ['completed','skipped'].forEach(key=>{if(item[key]!=null&&typeof item[key]!=='boolean')throw new Error('历史动作状态异常');});
     item.sets = item.sets.map(set => {
       if (!isPlainRecord(set)) throw new Error('组记录异常');
-      return Object.assign({}, set, { w:dataNumber(set.w,'历史重量'), r:dataNumber(set.r,'历史次数',0,true) });
+      return Object.assign({}, set, { w:set.w == null || set.w === '' ? null : dataNumber(set.w,'历史重量'), r:dataNumber(set.r,'历史次数',0,true) });
     });
     return item;
   });

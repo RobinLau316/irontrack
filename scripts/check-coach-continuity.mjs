@@ -67,3 +67,15 @@ const chart=harness();chart.run(`sessions=[{date:'2026-11-10',exercises:[{name:'
 assert.match(chart.elements.get('dataChart').innerHTML,/25 kg × 6/);assert.match(chart.elements.get('dataChart').innerHTML,/上次 20 kg × 8/);
 assert.doesNotMatch(chart.elements.get('dataChart').innerHTML,/力量增长/);
 console.log('PASS: 训练表现比较真实记录并保留对应次数');
+
+const progress = harness();
+progress.run(`sessions=[
+  {date:'2026-12-09',exercises:[{name:'深蹲',sets:[{w:65,r:8},{w:60,r:10}]}]},
+  {date:'2026-12-09',exercises:[{name:'深蹲',sets:[{w:70,r:5}]}]}
+];LS.set('sessions_archive',[{date:'2026-12-02',exercises:[{name:'深蹲',sets:[{w:60,r:8}]}]}]);`);
+assert.deepEqual(progress.json("[...exerciseDays(progressHistory()).get('深蹲').days.keys()].sort()"),['2026-12-02','2026-12-09']);
+assert.equal(progress.run("bestProgressSet(exerciseDays(progressHistory()).get('深蹲').days.get('2026-12-09'),'weight','8').w"),65);
+assert.equal(progress.run("bestProgressSet(exerciseDays(progressHistory()).get('深蹲').days.get('2026-12-09'),'reps','60').r"),10);
+assert.equal(progress.run("bestProgressSet([{w:null,r:9},{w:0,r:10}],'reps','body')"),null);
+assert.match(progress.run("savedProgressFeedback(sessions[0])"),/多举了 5 kg/);
+console.log('PASS: 按日合并、归档、次数门槛、固定重量及实际训练反馈');
