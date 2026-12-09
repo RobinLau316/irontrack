@@ -166,7 +166,7 @@ function renderSectionTabs() {
 }
 
 function isWorkoutDone() {
-  return todayPlan.workout.every(ex => (trainState.records[ex.id]||[]).length >= ex.sets || (trainState.skipped||{})[ex.id]);
+  return todayPlan.workout.every(ex => (trainState.records[ex.id]||[]).length >= workoutSetTotal(ex) || (trainState.skipped||{})[ex.id]);
 }
 
 function renderWarmup() {
@@ -188,6 +188,54 @@ function renderWarmup() {
       </div>
     </div>
     <button class="btn btn-accent mt-3" onclick="setSection('workout')">开始正式训练</button>`;
+}
+
+function workoutSetTotal(ex) {
+  return Number(ex.sets) + (trainState.extraSets?.[ex.id] || 0);
+}
+
+function previousExtraAction() {
+  const s = trainState;
+  const index = s.day.exercises.findIndex(ex => ex.id === s.lastConfirmed?.exerciseId);
+  if (index < 0 || (index === s.exIdx && s.section === 'workout')) return '';
+  const ex = s.day.exercises[index];
+  if ((s.records[ex.id] || []).length !== workoutSetTotal(ex)) return '';
+  return `<button type="button" class="text-action" onclick="changeExtraSets(${index}, 1)">给${escapeHtml(ex.name)}再加一组</button>`;
+}
+
+function changeExtraSets(index, delta) {
+  const s = trainState;
+  const ex = s.day.exercises[index];
+  if (!ex || s.complete) return;
+  const rows = s.records[ex.id] || [];
+  const total = workoutSetTotal(ex);
+  s.extraSets ||= {};
+  if (delta === -1) {
+    if (!s.extraSets[ex.id] || rows.length >= total) return;
+    s.extraSets[ex.id]--;
+    if (rows.length === total - 1) {
+      advanceAfterExercise();
+      return;
+    }
+  } else {
+    s.extraSets[ex.id] = (s.extraSets[ex.id] || 0) + 1;
+    if (rows.length >= total) {
+      const last = rows[rows.length - 1];
+      s.exIdx = index;
+      s.section = 'workout';
+      s.set = rows.length + 1;
+      s.weight = last.w;
+      s.reps = last.r;
+      s.weightMode = last.loadType || '';
+      s.weightNeedsConfirmation = false;
+      if (!s.isResting) {
+        startRestTimer();
+        return;
+      }
+    }
+  }
+  persistTrainingState();
+  renderTrainingPage();
 }
 
 function renderWorkout() {
@@ -215,8 +263,14 @@ function renderWorkout() {
         <div class="num-display"><input class="small reps-input" type="text" inputmode="numeric" pattern="[0-9]*" value="${s.reps}" aria-label="训练次数" onfocus="focusTrainingInput(this)" onkeydown="handleRepsKey(event,this)" onblur="commitRepsInput(this)"><div class="unit">次</div></div>
         <div class="num-btn" onclick="adjustReps(1)">+</div>
       </div>
-      <div class="set-indicator">第 ${s.set} 组 / 共 ${ex.sets} 组 · 动作 ${s.exIdx+1}/${s.day.exercises.length}</div>
+      <div class="set-indicator">第 ${s.set} 组 / 共 ${workoutSetTotal(ex)} 组 · 动作 ${s.exIdx+1}/${s.day.exercises.length}</div>
 
+      <div class="text-center">
+        ${s.extraSets?.[ex.id] ? `<div class="text-muted text-sm">原计划 ${ex.sets} 组 · 本次加 ${s.extraSets[ex.id]} 组</div>` : ''}
+        <button type="button" class="mini-btn" onclick="changeExtraSets(${s.exIdx}, 1)">＋ 加一组</button>
+        ${s.extraSets?.[ex.id] && recs.length < workoutSetTotal(ex) ? `<button type="button" class="mini-btn" onclick="changeExtraSets(${s.exIdx}, -1)">取消加组</button>` : ''}
+        ${previousExtraAction()}
+      </div>
       ${recs.length > 0 ? `<div class="set-history">${recs.map(r=>`<span class="set-dot">组${r.set}:${r.w}×${r.r}</span>`).join('')}</div>` : ''}
     </div>
     <div class="training-actions">
@@ -225,7 +279,7 @@ function renderWorkout() {
         <button class="btn btn-outline" onclick="finishTraining()">结束并记录已完成组</button>
       </div>
       <button class="training-more-toggle" onclick="toggleWorkoutActions()">更多操作 · 跳过动作</button>
-      <button class="btn btn-accent" onclick="completeSet()">完成第 ${s.set} 组</button>
+      <button class="btn btn-accent" onclick="completeSet()" ${recs.length >= workoutSetTotal(ex) ? 'disabled' : ''}>完成第 ${s.set} 组</button>
     </div>`;
 }
 
@@ -262,7 +316,7 @@ function renderTrainingUI() {
   let body = '';
   if (s.section === 'warmup') body = renderWarmup();
   else if (s.section === 'workout') body = renderWorkout();
-  else if (s.section === 'stretch') body = renderStretch();
+  else if (s.section === 'stretch') body = previousExtraAction() + renderStretch();
   else body = renderWorkout();
   container.innerHTML = `
     <div class="training-header">
@@ -334,14 +388,14 @@ function advanceAfterExercise() {
   let nextIdx = s.exIdx + 1;
   while (nextIdx < s.day.exercises.length) {
     const candidate = s.day.exercises[nextIdx];
-    if ((s.records[candidate.id]||[]).length < candidate.sets && !(s.skipped||{})[candidate.id]) break;
+    if ((s.records[candidate.id]||[]).length < workoutSetTotal(candidate) && !(s.skipped||{})[candidate.id]) break;
     nextIdx++;
   }
   if (nextIdx < s.day.exercises.length) {
     s.exIdx = nextIdx;
     const next = s.day.exercises[s.exIdx];
     const completed = (s.records[next.id]||[]).length;
-    s.set = Math.min(next.sets, completed + 1);
+    s.set = Math.min(workoutSetTotal(next), completed + 1);
     s.weight = next.weight;s.weightMode='';
     s.weightNeedsConfirmation=needsWeightConfirmation(next) && !completed;
     s.reps = next.reps;
@@ -375,7 +429,7 @@ function renderRestOverlay() {
       ${currentPlanNeedsReview()?'<div class="danger-note">训练档案或阶段安排已更新，请检查本次计划是否仍适合。</div>':''}<div class="rest-label">组间休息</div>
       <div class="rest-circle"><div class="rest-time">${s.restTimer}</div></div>
       <div class="rest-next">下一组：第 ${s.set} 组 · ${escapeHtml(ex.name)}</div>
-      <div class="reason-note">${escapeHtml(s.weight)} kg × ${escapeHtml(s.reps)} 次</div><button class="skip-btn" onclick="skipRest()">跳过休息</button>${s.lastConfirmed?'<button class="text-action" onclick="undoLastSet()">撤销上一组</button>':''}
+      <div class="reason-note">${escapeHtml(s.weight)} kg × ${escapeHtml(s.reps)} 次</div><button class="skip-btn" onclick="skipRest()">跳过休息</button>${previousExtraAction()}${s.lastConfirmed?'<button class="text-action" onclick="undoLastSet()">撤销上一组</button>':''}
     </div>
   `;
 }
@@ -406,7 +460,7 @@ function renderWorkoutOnly() {
   const weightHint=document.getElementById('weightConfirmHint');if(weightHint)weightHint.hidden=!s.weightNeedsConfirmation;
   const small = ui.querySelector('.num-control .small');
   if (small) small.value = s.reps;
-  ui.querySelector('.set-indicator').textContent = `第 ${s.set} 组 / 共 ${ex.sets} 组 · 动作 ${s.exIdx+1}/${s.day.exercises.length}`;
+  ui.querySelector('.set-indicator').textContent = `第 ${s.set} 组 / 共 ${workoutSetTotal(ex)} 组 · 动作 ${s.exIdx+1}/${s.day.exercises.length}`;
   const sh = ui.querySelector('.set-history');
   if (sh) sh.innerHTML = recs.length > 0 ? recs.map(r=>`<span class="set-dot">组${r.set}:${r.w}×${r.r}</span>`).join('') : '';
 }
@@ -420,7 +474,7 @@ function switchExercise(dir) {
   if (idx < 0 || idx >= total) return;
   s.exIdx = idx;
   const next = s.day.exercises[idx];
-  s.set = Math.min(next.sets, (s.records[next.id]||[]).length + 1);
+  s.set = Math.min(workoutSetTotal(next), (s.records[next.id]||[]).length + 1);
   s.weight = next.weight;s.weightMode='';
   s.weightNeedsConfirmation=needsWeightConfirmation(next) && !(s.records[next.id]||[]).length;
   s.reps = next.reps;

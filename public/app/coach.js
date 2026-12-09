@@ -520,8 +520,9 @@ function savePhaseDetails() {
 
 function completeSet() {
   const s=trainState,ex=s.day.exercises[s.exIdx];if(s.weightNeedsConfirmation){alert('请先填写实际重量，或确认徒手。');return;}s.reps=validReps(s.reps,validReps(ex.reps,8));if(s.reps<1){alert('实际次数至少为 1。');return;}
+  if ((s.records[ex.id] || []).length >= workoutSetTotal(ex)) return;
   if(!s.records[ex.id])s.records[ex.id]=[];const row={set:s.set,w:s.weight,r:s.reps,...(s.weightMode==='bodyweight'?{loadType:'bodyweight'}:{}),confirmedAt:new Date().toISOString()};s.records[ex.id].push(row);s.lastConfirmed={exerciseId:ex.id,confirmedAt:row.confirmedAt};persistTrainingState();
-  if(s.set<ex.sets){s.set++;startRestTimer();return;}
+  if(s.set<workoutSetTotal(ex)){s.set++;startRestTimer();return;}
   advanceAfterExercise();
 }
 
